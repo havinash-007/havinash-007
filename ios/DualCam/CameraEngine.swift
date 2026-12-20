@@ -1,14 +1,48 @@
 import AVFoundation
-import ImageIO
 import CoreImage
+import ImageIO
 import Photos
 import SwiftUI
 import UIKit
 
+/// The physical cameras a file can record from.
+enum Lens: String, CaseIterable, Identifiable, Codable {
+    case wide, ultraWide, telephoto, front
+
+    var id: String { rawValue }
+
+    var label: String {
+        switch self {
+        case .wide: return "Main 1×"
+        case .ultraWide: return "Ultra wide 0.5×"
+        case .telephoto: return "Telephoto"
+        case .front: return "Selfie"
+        }
+    }
+
+    var device: AVCaptureDevice? {
+        switch self {
+        case .wide: return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+        case .ultraWide: return AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+        case .telephoto: return AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back)
+        case .front: return AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        }
+    }
+
+    var fileName: String { self == .front ? "selfie-camera" : "\(rawValue)-camera" }
+}
+
+/// Settings for one output file.
+struct OutputConfig: Codable, Equatable {
+    var lens: Lens = .wide
+    var zoom: CGFloat = 1
+}
+
 struct CaptureSettings: Equatable, Codable {
     var dual = true                                   // front + back together
-    var facing: AVCaptureDevice.Position.RawValue = AVCaptureDevice.Position.back.rawValue
+    var selfie = false                                // one-camera mode: every file uses the selfie camera
     var shapes: Set<OutputShape> = [.vertical, .horizontal]
+    var outputs: [String: OutputConfig] = [:]         // per file, keyed by OutputShape.rawValue
     var separateFiles = true                          // also save each camera on its own
     var layout: DualLayout = .pip
     var corner: InsetCorner = .topRight
@@ -16,14 +50,19 @@ struct CaptureSettings: Equatable, Codable {
     var long = 1920                                   // 1920 = 1080p, 1280 = 720p
     var fps = 30
     var mirrorFront = true
-    var swap = false                                  // front camera as the big picture
+    var swap = false                                  // selfie camera as the big picture
     var countdown = 0
     var audio = true
     var saveToPhotos = true
 
-    var position: AVCaptureDevice.Position { AVCaptureDevice.Position(rawValue: facing) ?? .back }
+    func config(_ shape: OutputShape) -> OutputConfig { outputs[shape.rawValue] ?? OutputConfig() }
+    mutating func setConfig(_ shape: OutputShape, _ c: OutputConfig) { outputs[shape.rawValue] = c }
+
     /// Settings that need the camera session rebuilt.
-    var sessionKey: String { "\(dual)-\(facing)-\(long)-\(fps)-\(mirrorFront)-\(audio)" }
+    var sessionKey: String {
+        let lenses = OutputShape.allCases.filter { shapes.contains($0) }.map { config($0).lens.rawValue }.joined(separator: ",")
+        return "\(dual)-\(selfie)-\(lenses)-\(long)-\(fps)-\(mirrorFront)-\(audio)"
+    }
 }
 
 enum RecordState { case idle, countdown, recording, paused, finishing }
@@ -63,43 +102,44 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     let multiCamSupported = AVCaptureMultiCamSession.isMultiCamSupported
+    let availableLenses: [Lens] = Lens.allCases.filter { $0.device != nil }
 
     var orderedShapes: [OutputShape] { OutputShape.allCases.filter { settings.shapes.contains($0) } }
 
     private var skipReconfigure = false
 
-    // MARK: Capture
+    // MARK: Capture (session queue)
     private var session: AVCaptureSession?
     private let sessionQueue = DispatchQueue(label: "dualcam.session")
     private let dataQueue = DispatchQueue(label: "dualcam.data", qos: .userInitiated)
-    private var backDevice: AVCaptureDevice?
-    private var frontDevice: AVCaptureDevice?
-    private let backOutput = AVCaptureVideoDataOutput()
-    private let frontOutput = AVCaptureVideoDataOutput()
+    private var devices: [String: AVCaptureDevice] = [:]
+    private var videoOutputs: [AVCaptureVideoDataOutput] = []
     private let audioOutput = AVCaptureAudioDataOutput()
     private let ciContext = CIContext(options: [.cacheIntermediates: false])
 
     // MARK: Data-queue state
     private var live: CaptureSettings
-    private var isDual = false
-    private var mainFrame: CIImage?      // latest frame of the "back" (or only) output
-    private var otherFrame: CIImage?     // latest front frame in dual mode
+    private var running: [Lens] = []
+    private var solo = true
+    private var outputKeys: [ObjectIdentifier: String] = [:]
+    private var frames: [String: CIImage] = [:]
     private var frameCount = 0
     private var writers: [OutputShape: Recorder] = [:]
     private var rawWriters: [String: Recorder] = [:]
     private var recording = false
     private var paused = false
-    private var needsResync = false
-    private var lastVideoTime = CMTime.invalid
+    private var pauseStarted = CMTime.invalid
     private var pauseOffset = CMTime.zero
-    private var recordStart = CMTime.invalid
+    private var syncClock: CMClock = CMClockGetHostTimeClock()
     private var snapRequested = false
     private var focus = CGPoint(x: 0.5, y: 0.5)
     private var previewShape: OutputShape = .vertical
     private var clipStamp = ""
 
+    private static let settingsKey = "settings2"
+
     override init() {
-        let saved = (UserDefaults.standard.data(forKey: "settings"))
+        let saved = UserDefaults.standard.data(forKey: CameraEngine.settingsKey)
             .flatMap { try? JSONDecoder().decode(CaptureSettings.self, from: $0) } ?? CaptureSettings()
         var start = saved
         if !AVCaptureMultiCamSession.isMultiCamSupported { start.dual = false }
@@ -111,7 +151,7 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func save() {
-        if let d = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(d, forKey: "settings") }
+        if let d = try? JSONEncoder().encode(settings) { UserDefaults.standard.set(d, forKey: CameraEngine.settingsKey) }
     }
 
     private func say(_ text: String) {
@@ -141,38 +181,127 @@ final class CameraEngine: NSObject, ObservableObject {
         dataQueue.async { self.focus = p }
     }
 
+    // MARK: Which cameras to run
+
+    static func usable(_ l: Lens) -> Lens { l.device != nil ? l : .wide }
+
+    static func firstShape(_ s: CaptureSettings) -> OutputShape {
+        OutputShape.allCases.first { s.shapes.contains($0) } ?? .vertical
+    }
+
+    /// Every camera the current settings ask for.
+    static func wantedLenses(_ s: CaptureSettings) -> [Lens] {
+        if !s.dual && s.selfie { return [.front] }
+        var set = Set<Lens>()
+        for shape in s.shapes { set.insert(usable(s.config(shape).lens)) }
+        if s.dual {
+            set.insert(.front)
+            if set == [.front] { set.insert(.wide) }
+        }
+        return Lens.allCases.filter { set.contains($0) }
+    }
+
+    /// The one camera to use when only one can run.
+    static func soloLens(_ s: CaptureSettings) -> Lens {
+        if !s.dual && s.selfie { return .front }
+        return usable(s.config(firstShape(s)).lens)
+    }
+
+    /// Whether this iPhone can run these cameras at the same time.
+    static func supportsTogether(_ lenses: [Lens]) -> Bool {
+        let devs = lenses.compactMap { $0.device }
+        guard devs.count == lenses.count else { return false }
+        let discovery = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
+            mediaType: .video, position: .unspecified)
+        return discovery.supportedMultiCamDeviceSets.contains { set in devs.allSatisfy { set.contains($0) } }
+    }
+
+    /// For each file: which camera feed is the big picture and which (if any) is the inset.
+    private struct Plan {
+        var main: [OutputShape: String] = [:]
+        var sub: [OutputShape: String] = [:]
+        var raw: [String] = []
+    }
+
+    private func makePlan(_ s: CaptureSettings) -> Plan {
+        var p = Plan()
+        if solo || running.count < 2 {
+            for shape in s.shapes { p.main[shape] = "solo" }
+            return p
+        }
+        let backs = running.filter { $0 != .front }
+        for shape in s.shapes {
+            let want = CameraEngine.usable(s.config(shape).lens)
+            var main = running.contains(want) ? want : (backs.first ?? running[0])
+            var sub: Lens? = nil
+            if s.dual {
+                sub = main == .front ? backs.first : (running.contains(.front) ? .front : nil)
+                if s.swap, let other = sub { sub = main; main = other }
+            }
+            p.main[shape] = main.rawValue
+            if let sub { p.sub[shape] = sub.rawValue }
+        }
+        if s.separateFiles { p.raw = running.map(\.rawValue) }
+        return p
+    }
+
     // MARK: Session setup
 
     func configureSession() {
         let s = settings
         sessionQueue.async { [self] in
-            if let old = session {
-                old.stopRunning()
-                old.beginConfiguration()
-                old.inputs.forEach { old.removeInput($0) }
-                old.outputs.forEach { old.removeOutput($0) }
-                old.commitConfiguration()
+            teardown()
+            let wanted = CameraEngine.wantedLenses(s)
+            var note: String?
+            var built = false
+            if wanted.count > 1 {
+                if multiCamSupported, CameraEngine.supportsTogether(wanted), buildMulti(wanted, s) {
+                    built = true
+                } else if s.dual, wanted.count > 2 {
+                    // Too many cameras: keep the first file's lens plus the selfie camera.
+                    let primary = CameraEngine.soloLens(s)
+                    let pair: [Lens] = primary == .front ? [.wide, .front] : [primary, .front]
+                    if multiCamSupported, CameraEngine.supportsTogether(pair), buildMulti(pair, s) {
+                        built = true
+                        note = "This iPhone can't run all those cameras at once, so every file uses \(primary.label) with the selfie inset."
+                    }
+                }
+                if !built {
+                    note = multiCamSupported
+                        ? "This iPhone can't run those cameras together, so every file uses \(CameraEngine.soloLens(s).label)."
+                        : "This iPhone runs one camera at a time (two at once needs iPhone XS, XR or newer)."
+                }
             }
-            session = nil
-            let wantDual = s.dual && AVCaptureMultiCamSession.isMultiCamSupported
-            let ok = wantDual ? buildMulti(s) : buildSingle(s)
-            if !ok, wantDual {
-                say("Front + back couldn't start on this iPhone, so it's recording one camera.")
-                _ = buildSingle(s)
+            if !built, !buildSolo(CameraEngine.soloLens(s), s) {
+                say("The camera couldn't start.")
+                return
             }
+            if let note { say(note) }
             session?.startRunning()
             updateDeviceUI()
         }
     }
 
-    private func device(_ position: AVCaptureDevice.Position) -> AVCaptureDevice? {
-        AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: position)
+    private func teardown() {
+        guard let old = session else { return }
+        old.stopRunning()
+        old.beginConfiguration()
+        old.connections.forEach { old.removeConnection($0) }
+        old.inputs.forEach { old.removeInput($0) }
+        old.outputs.forEach { old.removeOutput($0) }
+        old.commitConfiguration()
+        session = nil
+        devices = [:]
+        videoOutputs = []
     }
 
-    private func setupVideoOutput(_ out: AVCaptureVideoDataOutput) {
+    private func newVideoOutput() -> AVCaptureVideoDataOutput {
+        let out = AVCaptureVideoDataOutput()
         out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
         out.alwaysDiscardsLateVideoFrames = true
         out.setSampleBufferDelegate(self, queue: dataQueue)
+        return out
     }
 
     private func orient(_ c: AVCaptureConnection, front: Bool, mirror: Bool) {
@@ -197,7 +326,7 @@ final class CameraEngine: NSObject, ObservableObject {
         d.activeVideoMaxFrameDuration = dur
     }
 
-    /// Picks the largest multi-cam format no wider than `maxWidth`, preferring 4:3
+    /// Largest multi-cam format no wider than `maxWidth`, preferring 4:3
     /// (more picture to crop both vertical and horizontal from).
     private func multiCamFormat(_ d: AVCaptureDevice, maxWidth: Int32, fps: Int) -> AVCaptureDevice.Format? {
         let candidates = d.formats.filter { f in
@@ -215,116 +344,138 @@ final class CameraEngine: NSObject, ObservableObject {
         }
     }
 
-    private func buildMulti(_ s: CaptureSettings) -> Bool {
-        guard let back = device(.back), let front = device(.front) else { return false }
+    private func addAudio(to ss: AVCaptureSession, multi: Bool, _ s: CaptureSettings) {
+        guard s.audio, let mic = AVCaptureDevice.default(for: .audio),
+              let micIn = try? AVCaptureDeviceInput(device: mic), ss.canAddInput(micIn) else { return }
+        audioOutput.setSampleBufferDelegate(self, queue: dataQueue)
+        if multi {
+            ss.addInputWithNoConnections(micIn)
+            guard ss.canAddOutput(audioOutput) else { return }
+            ss.addOutputWithNoConnections(audioOutput)
+            if let port = micIn.ports.first(where: { $0.mediaType == .audio }) {
+                let c = AVCaptureConnection(inputPorts: [port], output: audioOutput)
+                if ss.canAddConnection(c) { ss.addConnection(c) }
+            }
+        } else {
+            ss.addInput(micIn)
+            if ss.canAddOutput(audioOutput) { ss.addOutput(audioOutput) }
+        }
+    }
+
+    /// Several cameras at once (back lenses and/or selfie), one video output each.
+    private func buildMulti(_ lenses: [Lens], _ s: CaptureSettings) -> Bool {
         let ms = AVCaptureMultiCamSession()
         ms.beginConfiguration()
-        defer { ms.commitConfiguration() }
+        var keys: [ObjectIdentifier: String] = [:]
+        var devs: [String: AVCaptureDevice] = [:]
+        var outs: [AVCaptureVideoDataOutput] = []
 
-        guard let backIn = try? AVCaptureDeviceInput(device: back),
-              let frontIn = try? AVCaptureDeviceInput(device: front),
-              ms.canAddInput(backIn), ms.canAddInput(frontIn) else { return false }
-        ms.addInputWithNoConnections(backIn)
-        ms.addInputWithNoConnections(frontIn)
+        func abandon() -> Bool {
+            ms.commitConfiguration()
+            session = ms
+            teardown()
+            return false
+        }
 
-        for out in [backOutput, frontOutput] {
-            setupVideoOutput(out)
-            guard ms.canAddOutput(out) else { return false }
+        for lens in lenses {
+            guard let d = lens.device,
+                  let input = try? AVCaptureDeviceInput(device: d), ms.canAddInput(input) else { return abandon() }
+            ms.addInputWithNoConnections(input)
+            let out = newVideoOutput()
+            guard ms.canAddOutput(out) else { return abandon() }
             ms.addOutputWithNoConnections(out)
-        }
-
-        func connect(_ input: AVCaptureDeviceInput, _ d: AVCaptureDevice, _ out: AVCaptureVideoDataOutput, front: Bool) -> Bool {
-            guard let port = input.ports(for: .video, sourceDeviceType: d.deviceType, sourceDevicePosition: d.position).first else { return false }
+            guard let port = input.ports(for: .video, sourceDeviceType: d.deviceType, sourceDevicePosition: d.position).first
+            else { return abandon() }
             let c = AVCaptureConnection(inputPorts: [port], output: out)
-            guard ms.canAddConnection(c) else { return false }
+            guard ms.canAddConnection(c) else { return abandon() }
             ms.addConnection(c)
-            orient(c, front: front, mirror: s.mirrorFront)
-            return true
+            orient(c, front: lens == .front, mirror: s.mirrorFront)
+            keys[ObjectIdentifier(out)] = lens.rawValue
+            devs[lens.rawValue] = d
+            outs.append(out)
         }
-        guard connect(backIn, back, backOutput, front: false),
-              connect(frontIn, front, frontOutput, front: true) else { return false }
+        addAudio(to: ms, multi: true, s)
 
-        if s.audio, let mic = AVCaptureDevice.default(for: .audio),
-           let micIn = try? AVCaptureDeviceInput(device: mic), ms.canAddInput(micIn) {
-            ms.addInputWithNoConnections(micIn)
-            audioOutput.setSampleBufferDelegate(self, queue: dataQueue)
-            if ms.canAddOutput(audioOutput) {
-                ms.addOutputWithNoConnections(audioOutput)
-                if let port = micIn.ports.first(where: { $0.mediaType == .audio }) {
-                    let c = AVCaptureConnection(inputPorts: [port], output: audioOutput)
-                    if ms.canAddConnection(c) { ms.addConnection(c) }
-                }
+        // The cameras share one hardware budget: step the resolution down until it fits.
+        var chosen: Int32 = 0
+        for width: Int32 in [Int32(s.long), 1280, 640] {
+            var formatsOK = true
+            for d in devs.values {
+                guard let f = multiCamFormat(d, maxWidth: width, fps: s.fps),
+                      (try? d.lockForConfiguration()) != nil else { formatsOK = false; break }
+                d.activeFormat = f
+                setFrameRate(d, s.fps)
+                d.unlockForConfiguration()
             }
+            if formatsOK && ms.hardwareCost <= 1.0 { chosen = width; break }
         }
+        guard chosen > 0 else { return abandon() }
+        ms.commitConfiguration()
 
-        // Two cameras share a hardware budget: step down until it fits.
-        var fits = false
-        for width: Int32 in [Int32(s.long), 1280, 640] where width <= Int32(s.long) || width == 640 {
-            guard let bf = multiCamFormat(back, maxWidth: width, fps: s.fps),
-                  let ff = multiCamFormat(front, maxWidth: width, fps: s.fps) else { continue }
-            do {
-                try back.lockForConfiguration(); back.activeFormat = bf; setFrameRate(back, s.fps); back.unlockForConfiguration()
-                try front.lockForConfiguration(); front.activeFormat = ff; setFrameRate(front, s.fps); front.unlockForConfiguration()
-            } catch { continue }
-            if ms.hardwareCost <= 1.0 {
-                fits = true
-                let dim = CMVideoFormatDescriptionGetDimensions(bf.formatDescription)
-                DispatchQueue.main.async { self.cameraNote = "Both cameras running at \(dim.width)×\(dim.height)." }
-                break
-            }
-        }
-        guard fits else { return false }
-
-        backDevice = back
-        frontDevice = front
         session = ms
-        dataQueue.async { self.isDual = true; self.mainFrame = nil; self.otherFrame = nil }
-        DispatchQueue.main.async { self.dualRunning = true }
+        devices = devs
+        videoOutputs = outs
+        let clock = ms.synchronizationClock ?? CMClockGetHostTimeClock()
+        dataQueue.async {
+            self.running = lenses
+            self.solo = false
+            self.outputKeys = keys
+            self.frames = [:]
+            self.syncClock = clock
+        }
+        let names = lenses.map(\.label).joined(separator: " + ")
+        let dual = s.dual && lenses.contains(.front)
+        DispatchQueue.main.async {
+            self.dualRunning = dual
+            self.cameraNote = "Running \(names) together, up to \(chosen) pixels wide."
+        }
         return true
     }
 
-    private func buildSingle(_ s: CaptureSettings) -> Bool {
-        let pos = s.position
-        guard let cam = device(pos) ?? device(.back) else {
-            say("No camera found.")
-            return false
-        }
+    /// One camera.
+    private func buildSolo(_ lens: Lens, _ s: CaptureSettings) -> Bool {
+        guard let cam = lens.device ?? Lens.wide.device else { return false }
         let ss = AVCaptureSession()
         ss.beginConfiguration()
-        defer { ss.commitConfiguration() }
         let preset: AVCaptureSession.Preset = s.long >= 1920 ? .hd1920x1080 : .hd1280x720
         ss.sessionPreset = ss.canSetSessionPreset(preset) ? preset : .high
-
-        guard let input = try? AVCaptureDeviceInput(device: cam), ss.canAddInput(input) else { return false }
-        ss.addInput(input)
-        setupVideoOutput(backOutput)
-        guard ss.canAddOutput(backOutput) else { return false }
-        ss.addOutput(backOutput)
-        if let c = backOutput.connection(with: .video) { orient(c, front: cam.position == .front, mirror: s.mirrorFront) }
-        if (try? cam.lockForConfiguration()) != nil { setFrameRate(cam, s.fps); cam.unlockForConfiguration() }
-
-        if s.audio, let mic = AVCaptureDevice.default(for: .audio),
-           let micIn = try? AVCaptureDeviceInput(device: mic), ss.canAddInput(micIn) {
-            ss.addInput(micIn)
-            audioOutput.setSampleBufferDelegate(self, queue: dataQueue)
-            if ss.canAddOutput(audioOutput) { ss.addOutput(audioOutput) }
+        guard let input = try? AVCaptureDeviceInput(device: cam), ss.canAddInput(input) else {
+            ss.commitConfiguration(); return false
         }
+        ss.addInput(input)
+        let out = newVideoOutput()
+        guard ss.canAddOutput(out) else { ss.commitConfiguration(); return false }
+        ss.addOutput(out)
+        if let c = out.connection(with: .video) { orient(c, front: cam.position == .front, mirror: s.mirrorFront) }
+        if (try? cam.lockForConfiguration()) != nil { setFrameRate(cam, s.fps); cam.unlockForConfiguration() }
+        addAudio(to: ss, multi: false, s)
+        ss.commitConfiguration()
 
-        backDevice = cam.position == .back ? cam : nil
-        frontDevice = cam.position == .front ? cam : nil
         session = ss
-        dataQueue.async { self.isDual = false; self.mainFrame = nil; self.otherFrame = nil }
+        devices = ["solo": cam]
+        videoOutputs = [out]
+        let key = ObjectIdentifier(out)
+        let clock = ss.synchronizationClock ?? CMClockGetHostTimeClock()
+        dataQueue.async {
+            self.running = [lens]
+            self.solo = true
+            self.outputKeys = [key: "solo"]
+            self.frames = [:]
+            self.syncClock = clock
+        }
         DispatchQueue.main.async {
             self.dualRunning = false
-            self.cameraNote = s.dual && !self.multiCamSupported
-                ? "This iPhone can't run two cameras at once (needs iPhone XS, XR or newer)."
-                : "One camera running."
+            self.cameraNote = "One camera running: \(lens.label)."
         }
         return true
+    }
+
+    private var controlDevice: AVCaptureDevice? {
+        devices["solo"] ?? devices[Lens.wide.rawValue] ?? devices.values.first { $0.position == .back } ?? devices.values.first
     }
 
     private func updateDeviceUI() {
-        let d = backDevice ?? frontDevice
+        let d = controlDevice
         let torch = d?.hasTorch ?? false
         let maxZ = min(d?.activeFormat.videoMaxZoomFactor ?? 1, 10)
         DispatchQueue.main.async {
@@ -342,54 +493,55 @@ final class CameraEngine: NSObject, ObservableObject {
             settings.swap.toggle()
             return
         }
-        guard state == .idle || state == .recording || state == .paused else { return }
-        let next: AVCaptureDevice.Position = settings.position == .back ? .front : .back
         if state == .idle {
-            settings.facing = next.rawValue
-        } else {
-            // Switch camera mid-recording: swap the input on the running session.
-            sessionQueue.async { [self] in
-                guard let ss = session, !(ss is AVCaptureMultiCamSession),
-                      let cam = device(next), let newIn = try? AVCaptureDeviceInput(device: cam) else { return }
-                ss.beginConfiguration()
-                for i in ss.inputs { if let di = i as? AVCaptureDeviceInput, di.device.hasMediaType(.video) { ss.removeInput(di) } }
-                if ss.canAddInput(newIn) { ss.addInput(newIn) }
-                if let c = backOutput.connection(with: .video) { orient(c, front: next == .front, mirror: settings.mirrorFront) }
-                ss.commitConfiguration()
-                backDevice = next == .back ? cam : nil
-                frontDevice = next == .front ? cam : nil
-                updateDeviceUI()
-                DispatchQueue.main.async {
-                    // Remember the camera without rebuilding the session.
-                    self.skipReconfigure = true
-                    self.settings.facing = next.rawValue
-                    self.skipReconfigure = false
-                }
+            settings.selfie.toggle()
+            return
+        }
+        guard state == .recording || state == .paused else { return }
+        // Switch camera mid-recording by swapping the input on the running session.
+        let s = settings
+        let back: Lens = { let l = CameraEngine.usable(s.config(CameraEngine.firstShape(s)).lens); return l == .front ? .wide : l }()
+        sessionQueue.async { [self] in
+            guard let ss = session, !(ss is AVCaptureMultiCamSession), let current = devices["solo"] else {
+                say("Switching cameras mid-recording works when every file uses the same camera.")
+                return
+            }
+            let next: Lens = current.position == .front ? back : .front
+            guard let cam = next.device, let newIn = try? AVCaptureDeviceInput(device: cam) else { return }
+            ss.beginConfiguration()
+            for i in ss.inputs {
+                if let di = i as? AVCaptureDeviceInput, di.device.hasMediaType(.video) { ss.removeInput(di) }
+            }
+            if ss.canAddInput(newIn) { ss.addInput(newIn) }
+            if let c = videoOutputs.first?.connection(with: .video) { orient(c, front: next == .front, mirror: s.mirrorFront) }
+            ss.commitConfiguration()
+            devices["solo"] = cam
+            updateDeviceUI()
+            DispatchQueue.main.async {
+                // Remember the camera without rebuilding the session.
+                self.skipReconfigure = true
+                self.settings.selfie = next == .front
+                self.skipReconfigure = false
             }
         }
     }
 
     func toggleTorch() {
-        guard let d = backDevice ?? frontDevice, d.hasTorch else { return }
         let on = !torchOn
         sessionQueue.async {
-            do {
-                try d.lockForConfiguration()
-                d.torchMode = on ? .on : .off
-                d.unlockForConfiguration()
-                DispatchQueue.main.async { self.torchOn = on }
-            } catch {}
+            guard let d = self.controlDevice, d.hasTorch, (try? d.lockForConfiguration()) != nil else { return }
+            d.torchMode = on ? .on : .off
+            d.unlockForConfiguration()
+            DispatchQueue.main.async { self.torchOn = on }
         }
     }
 
     func setZoom(_ z: CGFloat) {
         zoom = z
-        guard let d = backDevice ?? frontDevice else { return }
         sessionQueue.async {
-            if (try? d.lockForConfiguration()) != nil {
-                d.videoZoomFactor = max(1, min(z, d.activeFormat.videoMaxZoomFactor))
-                d.unlockForConfiguration()
-            }
+            guard let d = self.controlDevice, (try? d.lockForConfiguration()) != nil else { return }
+            d.videoZoomFactor = max(1, min(z, d.activeFormat.videoMaxZoomFactor))
+            d.unlockForConfiguration()
         }
     }
 
@@ -439,13 +591,13 @@ final class CameraEngine: NSObject, ObservableObject {
                 self.rawWriters = [:]
                 self.clipStamp = stamp
                 self.pauseOffset = .zero
-                self.lastVideoTime = .invalid
-                self.needsResync = false
+                self.pauseStarted = .invalid
                 self.paused = false
                 self.recording = true
             }
         } catch {
             message = "Recording couldn't start."
+            state = .idle
             return
         }
         state = .recording
@@ -461,12 +613,21 @@ final class CameraEngine: NSObject, ObservableObject {
         if state == .recording {
             state = .paused
             pausedAt = Date()
-            dataQueue.async { self.paused = true }
+            dataQueue.async {
+                self.paused = true
+                self.pauseStarted = CMClockGetTime(self.syncClock)
+            }
         } else if state == .paused {
             state = .recording
             if let p = pausedAt { pausedTotal += Date().timeIntervalSince(p) }
             pausedAt = nil
-            dataQueue.async { self.paused = false; self.needsResync = true }
+            dataQueue.async {
+                if self.pauseStarted.isValid {
+                    self.pauseOffset = self.pauseOffset + (CMClockGetTime(self.syncClock) - self.pauseStarted)
+                }
+                self.pauseStarted = .invalid
+                self.paused = false
+            }
         }
     }
 
@@ -520,75 +681,49 @@ final class CameraEngine: NSObject, ObservableObject {
 
     // MARK: Frame handling (data queue)
 
-    private func handleVideo(_ sample: CMSampleBuffer, isFront: Bool) {
+    private func compose(_ shape: OutputShape, _ p: Plan, _ s: CaptureSettings, size: CGSize) -> CIImage {
+        let main = p.main[shape].flatMap { frames[$0] }
+        let sub = p.sub[shape].flatMap { frames[$0] }
+        return Compositor.compose(main: main, sub: sub, size: size, layout: s.layout,
+                                  corner: s.corner, insetScale: s.insetScale,
+                                  focus: shape == previewShape ? focus : CGPoint(x: 0.5, y: 0.5),
+                                  zoom: s.config(shape).zoom)
+    }
+
+    private func handleVideo(_ sample: CMSampleBuffer, key: String) {
         guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
-        let image = CIImage(cvPixelBuffer: pixels)
-        let time = CMSampleBufferGetPresentationTimeStamp(sample)
-
-        if isDual && isFront {
-            otherFrame = image
-            writeRaw(sample, key: "front-camera")
-            return
-        }
-        mainFrame = image
-        if isDual { writeRaw(sample, key: "back-camera") }
-
-        // Pause handling: frames are dropped while paused, and the gap is removed on resume.
-        var outTime = time
-        if recording {
-            if paused { return renderPreview() }
-            if needsResync, lastVideoTime.isValid {
-                pauseOffset = pauseOffset + (time - lastVideoTime) - CMTime(value: 1, timescale: CMTimeScale(live.fps))
-                needsResync = false
-            }
-            lastVideoTime = time
-            outTime = time - pauseOffset
-        }
-
+        frames[key] = CIImage(cvPixelBuffer: pixels)
         let s = live
-        let (big, small): (CIImage?, CIImage?) = isDual
-            ? (s.swap ? (otherFrame, mainFrame) : (mainFrame, otherFrame))
-            : (mainFrame, nil)
+        let p = makePlan(s)
 
-        if recording {
-            for (shape, w) in writers {
-                let frame = Compositor.compose(main: big, sub: small, size: w.size, layout: s.layout,
-                                               corner: s.corner, insetScale: s.insetScale,
-                                               focus: shape == previewShape ? focus : CGPoint(x: 0.5, y: 0.5))
-                w.append(image: frame, at: outTime, context: ciContext)
+        // Each file is written when a frame from its own main camera arrives.
+        if recording && !paused {
+            let t = CMSampleBufferGetPresentationTimeStamp(sample) - pauseOffset
+            if p.raw.contains(key) { writeRaw(sample, key: key) }
+            for (shape, w) in writers where p.main[shape] == key {
+                w.append(image: compose(shape, p, s, size: w.size), at: t, context: ciContext)
             }
         }
+
+        let primary = s.shapes.contains(previewShape) ? previewShape : CameraEngine.firstShape(s)
+        guard p.main[primary] == key else { return }
         if snapRequested {
             snapRequested = false
-            takePhotos(big: big, small: small, settings: s)
+            takePhotos(p, s)
         }
-        renderPreview(big: big, small: small, settings: s)
+        renderPreview(p, s, primary)
     }
 
-    private func renderPreview() {
-        let s = live
-        let (big, small): (CIImage?, CIImage?) = isDual
-            ? (s.swap ? (otherFrame, mainFrame) : (mainFrame, otherFrame))
-            : (mainFrame, nil)
-        renderPreview(big: big, small: small, settings: s)
-    }
-
-    private func renderPreview(big: CIImage?, small: CIImage?, settings s: CaptureSettings) {
+    private func renderPreview(_ p: Plan, _ s: CaptureSettings, _ primary: OutputShape) {
         frameCount += 1
-        let shapes = OutputShape.allCases.filter { s.shapes.contains($0) }
-        let primary = shapes.contains(previewShape) ? previewShape : (shapes.first ?? .vertical)
         let pSize = primary.size(long: 960)
-        let pFrame = Compositor.compose(main: big, sub: small, size: pSize, layout: s.layout,
-                                        corner: s.corner, insetScale: s.insetScale, focus: focus)
-        let main = ciContext.createCGImage(pFrame, from: CGRect(origin: .zero, size: pSize))
+        let main = ciContext.createCGImage(compose(primary, p, s, size: pSize), from: CGRect(origin: .zero, size: pSize))
 
         var thumbImage: CGImage?
-        let other = shapes.first { $0 != primary }
+        let other = OutputShape.allCases.first { s.shapes.contains($0) && $0 != primary }
         if let other, frameCount % 3 == 0 {
             let tSize = other.size(long: 320)
-            let tFrame = Compositor.compose(main: big, sub: small, size: tSize, layout: s.layout,
-                                            corner: s.corner, insetScale: s.insetScale, focus: CGPoint(x: 0.5, y: 0.5))
-            thumbImage = ciContext.createCGImage(tFrame, from: CGRect(origin: .zero, size: tSize))
+            thumbImage = ciContext.createCGImage(compose(other, p, s, size: tSize), from: CGRect(origin: .zero, size: tSize))
         }
         let hasOther = other != nil
         DispatchQueue.main.async {
@@ -598,10 +733,11 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func writeRaw(_ sample: CMSampleBuffer, key: String) {
-        guard recording, !paused, live.separateFiles, let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
+        guard let pixels = CMSampleBufferGetImageBuffer(sample) else { return }
         if rawWriters[key] == nil {
             let size = CGSize(width: CVPixelBufferGetWidth(pixels), height: CVPixelBufferGetHeight(pixels))
-            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(clipStamp)-\(key).mp4")
+            let name = Lens(rawValue: key)?.fileName ?? key
+            let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(clipStamp)-\(name).mp4")
             rawWriters[key] = try? Recorder(url: url, size: size, fps: live.fps, audio: live.audio)
         }
         guard let shifted = sample.shifted(by: pauseOffset) else { return }
@@ -609,24 +745,22 @@ final class CameraEngine: NSObject, ObservableObject {
     }
 
     private func handleAudio(_ sample: CMSampleBuffer) {
-        guard recording, !paused, !needsResync, let shifted = sample.shifted(by: pauseOffset) else { return }
+        guard recording, !paused, let shifted = sample.shifted(by: pauseOffset) else { return }
         for w in writers.values { w.append(audio: shifted) }
         for w in rawWriters.values { w.append(audio: shifted) }
     }
 
-    private func takePhotos(big: CIImage?, small: CIImage?, settings s: CaptureSettings) {
+    private func takePhotos(_ p: Plan, _ s: CaptureSettings) {
         var urls: [URL] = []
         let fmt = DateFormatter(); fmt.dateFormat = "yyyyMMdd-HHmmss"
         let stamp = "DualCam-photo-" + fmt.string(from: Date())
         for shape in OutputShape.allCases where s.shapes.contains(shape) {
-            let size = shape.size(long: s.long)
-            let frame = Compositor.compose(main: big, sub: small, size: size, layout: s.layout,
-                                           corner: s.corner, insetScale: s.insetScale,
-                                           focus: shape == previewShape ? focus : CGPoint(x: 0.5, y: 0.5))
+            let frame = compose(shape, p, s, size: shape.size(long: s.long))
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(stamp)-\(shape.rawValue).jpg")
             if let cs = CGColorSpace(name: CGColorSpace.sRGB),
-               let data = ciContext.jpegRepresentation(of: frame, colorSpace: cs,
-                                                       options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]),
+               let data = ciContext.jpegRepresentation(
+                   of: frame, colorSpace: cs,
+                   options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.92]),
                (try? data.write(to: url)) != nil {
                 urls.append(url)
             }
@@ -644,8 +778,8 @@ extension CameraEngine: AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureA
     func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         if output === audioOutput {
             handleAudio(sampleBuffer)
-        } else {
-            handleVideo(sampleBuffer, isFront: output === frontOutput)
+        } else if let key = outputKeys[ObjectIdentifier(output)] {
+            handleVideo(sampleBuffer, key: key)
         }
     }
 }

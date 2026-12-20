@@ -53,10 +53,10 @@ enum Compositor {
 
     /// Scales `image` to fill `rect` (cropping the overflow), like CSS object-fit: cover.
     /// `focus` 0...1 picks which part survives the crop (0.5 = centre).
-    static func cover(_ image: CIImage, in rect: CGRect, focus: CGPoint = CGPoint(x: 0.5, y: 0.5)) -> CIImage {
+    static func cover(_ image: CIImage, in rect: CGRect, focus: CGPoint = CGPoint(x: 0.5, y: 0.5), zoom: CGFloat = 1) -> CIImage {
         let e = image.extent
         guard e.width > 0, e.height > 0, rect.width > 0, rect.height > 0 else { return CIImage.empty() }
-        let s = max(rect.width / e.width, rect.height / e.height)
+        let s = max(rect.width / e.width, rect.height / e.height) * max(1, zoom)
         let scaled = image
             .transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY))
             .transformed(by: CGAffineTransform(scaleX: s, y: s))
@@ -77,12 +77,12 @@ enum Compositor {
     /// One finished frame. `sub` is nil when only one camera is running.
     static func compose(main: CIImage?, sub: CIImage?, size: CGSize,
                         layout: DualLayout, corner: InsetCorner, insetScale: CGFloat,
-                        focus: CGPoint) -> CIImage {
+                        focus: CGPoint, zoom: CGFloat = 1) -> CIImage {
         let full = CGRect(origin: .zero, size: size)
         var out = CIImage(color: .black).cropped(to: full)
         guard let main else { return out }
         guard let sub else {
-            return cover(main, in: full, focus: focus).composited(over: out).cropped(to: full)
+            return cover(main, in: full, focus: focus, zoom: zoom).composited(over: out).cropped(to: full)
         }
         let w = size.width, h = size.height
         let portrait = h >= w
@@ -94,18 +94,18 @@ enum Compositor {
                 let half = ((h - gap) / 2).rounded(.down)
                 let top = CGRect(x: 0, y: h - half, width: w, height: half)
                 let bottom = CGRect(x: 0, y: 0, width: w, height: half)
-                out = cover(main, in: top).composited(over: out)
-                out = cover(sub, in: bottom).composited(over: out)
+                out = cover(main, in: top, zoom: zoom).composited(over: out)
+                out = cover(sub, in: bottom, zoom: zoom).composited(over: out)
             } else {
                 let half = ((w - gap) / 2).rounded(.down)
                 let left = CGRect(x: 0, y: 0, width: half, height: h)
                 let right = CGRect(x: w - half, y: 0, width: half, height: h)
-                out = cover(main, in: left).composited(over: out)
-                out = cover(sub, in: right).composited(over: out)
+                out = cover(main, in: left, zoom: zoom).composited(over: out)
+                out = cover(sub, in: right, zoom: zoom).composited(over: out)
             }
 
         case .pip:
-            out = cover(main, in: full, focus: focus).composited(over: out)
+            out = cover(main, in: full, focus: focus, zoom: zoom).composited(over: out)
             let short = min(w, h)
             let margin = (short * 0.04).rounded()
             let iw = (short * insetScale * (portrait ? 1 : 1.2)).rounded()

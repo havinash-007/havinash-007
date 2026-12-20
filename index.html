@@ -55,6 +55,8 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid 
 .seg{display:flex;flex-wrap:wrap;gap:6px}
 .seg button{padding:8px 12px;border-radius:9px;background:rgba(255,255,255,.1);font-size:14px;min-height:38px}
 .seg button.on{background:var(--ink);color:#000;font-weight:600}
+select{font:inherit;font-size:14px;color:inherit;background:rgba(255,255,255,.1);border:0;border-radius:9px;padding:8px 10px;min-height:38px;max-width:170px}
+option{background:#1c1c1e;color:#fff}
 input[type=checkbox]{width:22px;height:22px;accent-color:#34c759}
 input[type=range]{accent-color:var(--acc)}
 .note{font-size:13px;color:var(--dim);margin:8px 0}
@@ -112,6 +114,10 @@ input[type=range]{accent-color:var(--acc)}
   <div class="row"><label for="o_s">Square 1:1</label><input type="checkbox" id="o_s"></div>
   <div class="row"><label for="o_o" id="o_ol">Original, uncropped</label><input type="checkbox" id="o_o"></div>
   <p class="note">Every ticked shape is saved as its own video, all from the same take. Drag on the big preview to reframe that shape, double-tap to re-centre.</p>
+  <h3>Camera and zoom for each file</h3>
+  <div class="row"><label for="maincam">Main camera</label><select id="maincam"></select></div>
+  <div id="perfile"></div>
+  <p class="note" id="pernote">Each file can use its own lens and zoom. On iPhone, Safari runs one camera at a time, so a file with a different lens falls back to the main camera; the zoom still works. To shoot everything on ultra wide, pick it as Main camera.</p>
   <h3>Front + back layout</h3>
   <div class="seg" id="layout"><button data-v="pip">Picture-in-picture</button><button data-v="split">Split screen</button></div>
   <h3>Small window corner</h3>
@@ -158,12 +164,14 @@ input[type=range]{accent-color:var(--acc)}
 {
 const $ = id => document.getElementById(id);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const defaults = {mode:'single',facing:'environment',res:720,fps:30,o:{v:true,h:true,s:false,o:false},layout:'pip',corner:'tr',isize:0.34,timer:0,mic:true,mirror:true,grid:false,swap:false};
+const defaults = {mode:'single',facing:'environment',res:720,fps:30,o:{v:true,h:true,s:false,o:false},layout:'pip',corner:'tr',isize:0.34,timer:0,mic:true,mirror:true,grid:false,swap:false,mainCam:'',per:{v:{cam:'',zoom:1},h:{cam:'',zoom:1},s:{cam:'',zoom:1},o:{cam:'',zoom:1}}};
 let S;
-try { S = Object.assign({}, defaults, JSON.parse(localStorage.getItem('dualcam') || '{}')); S.o = Object.assign({}, defaults.o, S.o); } catch (e) { S = structuredClone(defaults); }
+try { S = Object.assign({}, defaults, JSON.parse(localStorage.getItem('dualcam') || '{}')); S.o = Object.assign({}, defaults.o, S.o); S.per = Object.assign(structuredClone(defaults.per), S.per); } catch (e) { S = structuredClone(defaults); }
 const save = () => { try { localStorage.setItem('dualcam', JSON.stringify(S)); } catch (e) {} };
 
 let sources = [];        // {video, stream, track, facing}
+let extras = {};         // deviceId -> source, extra lenses used by single files
+let camList = [];        // [{id, label}]
 let mic = null;          // audio MediaStream
 let outputs = [];        // {key, name, canvas, ctx, fx, fy, tag}
 let primary = 0;
@@ -199,6 +207,18 @@ async function openCam(facing, excludeId) {
   return {stream, track, facing: facingOf(track, facing), id: track.getSettings().deviceId};
 }
 
+async function openById(id) {
+  const stream = await getCam({deviceId: {exact: id}});
+  const track = stream.getVideoTracks()[0];
+  const st = track.getSettings ? track.getSettings() : {};
+  const f = st.facingMode, lab = (track.label || '').toLowerCase();
+  return {stream, track, facing: f === 'user' || f === 'environment' ? f : (/front|user|face/.test(lab) ? 'user' : 'environment'), id: st.deviceId || id};
+}
+async function listCams() {
+  try { camList = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId).map((d, i) => ({id: d.deviceId, label: d.label || 'Camera ' + (i + 1)})); }
+  catch (e) { camList = []; }
+}
+
 function attach(src) {
   const v = src.video || document.createElement('video');
   v.muted = true; v.playsInline = true; v.autoplay = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
@@ -212,7 +232,7 @@ function attach(src) {
 }
 
 function stopSource(s) { if (s && s.stream) s.stream.getTracks().forEach(t => t.stop()); }
-function stopAll() { sources.forEach(stopSource); sources.forEach(s => s.video && s.video.remove()); sources = []; }
+function stopAll() { sources.forEach(stopSource); sources.forEach(s => s.video && s.video.remove()); sources = []; Object.values(extras).forEach(s => { stopSource(s); s.video && s.video.remove(); }); extras = {}; }
 
 async function alive(src) {
   if (src.track.readyState !== 'live' || src.track.muted) return false;
@@ -239,9 +259,10 @@ async function startCameras() {
           sources = [a]; dualOK = false;
         }
       } else dualOK = false;
+      await listCams();
       if (!dualOK) toast('This browser lets only one camera run at a time, so both cameras can\'t record together here. Tap the switch button while recording to cut between front and back in the same video.', 9000);
     } else {
-      sources = [await attach(await openCam(S.facing))];
+      await openSingle();
     }
   } catch (e) {
     busy = false;
@@ -253,6 +274,34 @@ async function startCameras() {
   info();
 }
 
+async function openMain() {
+  if (S.mainCam) { try { return await openById(S.mainCam); } catch (e) { S.mainCam = ''; save(); } }
+  return openCam(S.facing);
+}
+async function openSingle() {
+  const main = await attach(await openMain());
+  sources = [main];
+  await listCams();
+  const keys = ['v', 'h', 's', 'o'].filter(k => S.o[k] && S.per[k].cam && S.per[k].cam !== main.id);
+  const ids = [...new Set(keys.map(k => S.per[k].cam))];
+  const failed = [];
+  for (const id of ids) {
+    let x = null;
+    if (camList.some(c => c.id === id)) { try { x = await attach(await openById(id)); } catch (e) { x = null; } }
+    if (x) {
+      await sleep(400);
+      if (await alive(main) && await alive(x)) { extras[id] = x; continue; }
+      stopSource(x); x.video.remove();
+    }
+    failed.push(id);
+    if (!(await alive(main))) { stopSource(main); Object.assign(main, await openMain()); await attach(main); }
+  }
+  if (failed.length) {
+    const names = keys.filter(k => failed.includes(S.per[k].cam)).map(k => SHAPES[k][0]).join(' and ');
+    toast(`This browser can run only one camera at a time, so ${names} uses the main camera. To shoot everything on one lens, pick it as Main camera in Settings.`, 9000);
+  }
+}
+
 async function flip() {
   if (busy) return;
   if (S.mode === 'dual' && sources.length === 2) { S.swap = !S.swap; save(); return; }
@@ -262,7 +311,7 @@ async function flip() {
     stopSource(cur);                    // iPhone needs the old camera released first
     const n = await openCam(next);
     Object.assign(cur, n); await attach(cur);
-    S.facing = cur.facing; save();
+    S.facing = cur.facing; S.mainCam = ''; save();
   } catch (e) {
     toast('Couldn\'t switch camera: ' + e.message);
     try { Object.assign(cur, await openCam(cur.facing)); await attach(cur); } catch (e2) {}
@@ -371,10 +420,10 @@ addEventListener('resize', () => setTimeout(layoutStage, 100));
 }
 
 /* ---------- drawing ---------- */
-function drawCover(ctx, src, dx, dy, dw, dh, fx, fy) {
+function drawCover(ctx, src, dx, dy, dw, dh, fx, fy, z = 1) {
   const v = src.video, vw = v.videoWidth, vh = v.videoHeight;
   if (!vw || !vh) return;
-  const s = Math.max(dw / vw, dh / vh), sw = dw / s, sh = dh / s;
+  const s = Math.max(dw / vw, dh / vh) * z, sw = dw / s, sh = dh / s;
   const mir = S.mirror && src.facing === 'user';
   let sx = (vw - sw) * (0.5 + 0.5 * (mir ? -fx : fx)), sy = (vh - sh) * (0.5 + 0.5 * fy);
   ctx.save();
@@ -387,16 +436,17 @@ function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arc
 function drawOutput(o) {
   const {ctx, canvas: {width: W, height: H}} = o;
   if (!sources.length) return;
-  const [a, b] = S.swap && sources.length === 2 ? [sources[1], sources[0]] : sources;
-  if (!b) { drawCover(ctx, a, 0, 0, W, H, o.fx, o.fy); return; }
+  const per = S.per[o.key] || {}, z = per.zoom || 1;
+  let [a, b] = S.swap && sources.length === 2 ? [sources[1], sources[0]] : sources;
+  if (!b) { a = extras[per.cam] || a; drawCover(ctx, a, 0, 0, W, H, o.fx, o.fy, z); return; }
   if (S.layout === 'split') {
     ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
     const g = Math.round(Math.min(W, H) * 0.006);
-    if (H > W) { const h2 = (H - g) / 2; drawCover(ctx, a, 0, 0, W, h2, o.fx, o.fy); drawCover(ctx, b, 0, h2 + g, W, h2, o.fx, o.fy); }
-    else { const w2 = (W - g) / 2; drawCover(ctx, a, 0, 0, w2, H, o.fx, o.fy); drawCover(ctx, b, w2 + g, 0, w2, H, o.fx, o.fy); }
+    if (H > W) { const h2 = (H - g) / 2; drawCover(ctx, a, 0, 0, W, h2, o.fx, o.fy, z); drawCover(ctx, b, 0, h2 + g, W, h2, o.fx, o.fy, z); }
+    else { const w2 = (W - g) / 2; drawCover(ctx, a, 0, 0, w2, H, o.fx, o.fy, z); drawCover(ctx, b, w2 + g, 0, w2, H, o.fx, o.fy, z); }
     return;
   }
-  drawCover(ctx, a, 0, 0, W, H, o.fx, o.fy);
+  drawCover(ctx, a, 0, 0, W, H, o.fx, o.fy, z);
   const m = Math.round(Math.min(W, H) * 0.04);
   const iw = Math.round(Math.min(W, H) * S.isize * (H > W ? 1 : 1.2)), ih = Math.round(iw * (H > W ? 4 / 3 : 3 / 4));
   const x = S.corner[1] === 'l' ? m : W - iw - m, y = S.corner[0] === 't' ? m : H - ih - m;
@@ -570,7 +620,7 @@ function onSetting(key) {
   else if (key === 'grid') layoutStage();
 }
 seg('layout', 'layout'); seg('corner', 'corner'); seg('isize', 'isize', true); seg('res', 'res', true); seg('fps', 'fps', true); seg('timer', 'timer', true);
-for (const k of ['v', 'h', 's', 'o']) { const c = $('o_' + k); c.checked = S.o[k]; c.onchange = () => { S.o[k] = c.checked; save(); buildOutputs(); }; }
+for (const k of ['v', 'h', 's', 'o']) { const c = $('o_' + k); c.checked = S.o[k]; c.onchange = () => { S.o[k] = c.checked; save(); buildOutputs(); renderCamUI(); if (c.checked && S.per[k].cam && S.mode !== 'dual' && recState === 'idle') restart(); }; }
 for (const [id, key] of [['mic', 'mic'], ['mirror', 'mirror'], ['gridt', 'grid']]) { const c = $(id); c.checked = S[key]; c.onchange = () => { S[key] = c.checked; save(); onSetting(key); if (key === 'mic' && !c.checked && mic) { mic.getTracks().forEach(t => t.stop()); mic = null; } }; }
 
 function info() {
@@ -579,11 +629,46 @@ function info() {
   lines.push('Video format: ' + (m ? (m.includes('mp4') ? 'MP4 (H.264)' : 'WebM') : 'not supported'));
   lines.push('Front + back at once: ' + (dualOK === true ? 'works on this device' : dualOK === false ? 'not allowed by this browser (switch mid-recording instead)' : 'tap "Front + back" to test'));
   const t = mainTrack(); const st = t && t.getSettings ? t.getSettings() : {};
+  if (camList.length) lines.push('Cameras found: ' + camList.length + (Object.keys(extras).length ? ', running ' + (1 + Object.keys(extras).length) + ' at once' : ''));
   if (st.width) lines.push('Camera gives ' + st.width + '×' + st.height + (st.frameRate ? ' at ' + Math.round(st.frameRate) + ' fps' : ''));
   $('devinfo').textContent = lines.join('. ') + '.';
 }
 
-const openSheet = id => { $(id).classList.add('show'); if (id === 'settings') info(); };
+function camOptions(sel, first) {
+  sel.textContent = '';
+  const add = (v, t) => { const o = document.createElement('option'); o.value = v; o.textContent = t; sel.appendChild(o); };
+  add('', first);
+  camList.forEach(c => add(c.id, c.label));
+}
+function renderCamUI() {
+  const m = $('maincam');
+  camOptions(m, S.facing === 'user' ? 'Front (default)' : 'Back (default)');
+  m.value = camList.some(c => c.id === S.mainCam) ? S.mainCam : '';
+  m.disabled = S.mode === 'dual' || recState !== 'idle';
+  const box = $('perfile'); box.textContent = '';
+  for (const k of ['v', 'h', 's', 'o']) {
+    if (!S.o[k] || (k === 'o' && S.mode === 'dual')) continue;
+    const row = document.createElement('div'); row.className = 'row';
+    const lab = document.createElement('label'); lab.textContent = SHAPES[k][0];
+    const cs = document.createElement('select'); cs.setAttribute('aria-label', SHAPES[k][0] + ' camera');
+    camOptions(cs, 'Main camera');
+    cs.value = camList.some(c => c.id === S.per[k].cam) ? S.per[k].cam : '';
+    cs.disabled = S.mode === 'dual' || recState !== 'idle';
+    cs.onchange = () => { S.per[k].cam = cs.value; save(); restart(); };
+    const zs = document.createElement('select'); zs.setAttribute('aria-label', SHAPES[k][0] + ' zoom'); zs.style.maxWidth = '76px';
+    [1, 1.5, 2, 3].forEach(z => { const o = document.createElement('option'); o.value = z; o.textContent = z + '×'; zs.appendChild(o); });
+    zs.value = String(S.per[k].zoom || 1);
+    zs.onchange = () => { S.per[k].zoom = +zs.value; save(); };
+    const ctl = document.createElement('div'); ctl.style.cssText = 'display:flex;gap:6px';
+    ctl.append(cs, zs); row.append(lab, ctl); box.appendChild(row);
+  }
+  $('pernote').textContent = S.mode === 'dual'
+    ? 'In Front + back mode every file uses the back and selfie cameras. Each file keeps its own zoom.'
+    : 'Each file can use its own lens and zoom. On iPhone, Safari runs one camera at a time, so a file with a different lens falls back to the main camera; the zoom still works. To shoot everything on ultra wide, pick it as Main camera.';
+}
+$('maincam').onchange = e => { S.mainCam = e.target.value; save(); restart(); };
+
+const openSheet = id => { $(id).classList.add('show'); if (id === 'settings') { info(); renderCamUI(); } };
 document.querySelectorAll('.sheet').forEach(s => s.addEventListener('click', e => { if (e.target === s || e.target.hasAttribute('data-close')) s.classList.remove('show'); }));
 $('setbtn').onclick = () => openSheet('settings');
 $('galbtn').onclick = () => { renderItems(); openSheet('gallery'); };
@@ -595,7 +680,8 @@ $('modes').onclick = async e => {
 };
 function paintModes() { $('modes').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode)); }
 async function restart() {
-  try { await startCameras(); }
+  if (recState !== 'idle' || busy) return;
+  try { await startCameras(); if ($('settings').classList.contains('show')) renderCamUI(); }
   catch (e) { toast(camError(e), 8000); }
 }
 

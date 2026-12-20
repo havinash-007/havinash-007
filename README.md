@@ -6,6 +6,8 @@ A phone-first web app that records:
 - **Front and back cameras together**, as picture-in-picture or split screen, plus each camera as its own file, where the browser allows two cameras at once.
 - If the browser allows only one camera (iPhone), tap the switch button while recording to cut between front and back in the same video.
 
+- **Camera and zoom per file:** each shape can use its own camera and zoom. Different cameras at once work where the browser allows two cameras (Android Chrome on some phones, desktop); on iPhone Safari a file with a different lens falls back to the main camera, while per-file zoom always works.
+
 Also: pause/resume, 3 s or 10 s countdown, flash and zoom where the camera supports them, photos of every shape, drag to reframe, grid, mirror for selfies, sound on/off, 480p/720p/1080p, 24/30/60 fps, share or save each file.
 
 It is one file, `index.html`, with no build step. The camera only works over https, so host it on GitHub Pages, Netlify or any https host.

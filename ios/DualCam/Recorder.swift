@@ -11,6 +11,8 @@ final class Recorder {
     private let audioInput: AVAssetWriterInput?
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private(set) var started = false
+    private var lastVideo = CMTime.negativeInfinity
+    private var lastAudio = CMTime.negativeInfinity
     private let colorSpace = CGColorSpaceCreateDeviceRGB()
 
     init(url: URL, size: CGSize, fps: Int, audio: Bool) throws {
@@ -64,8 +66,9 @@ final class Recorder {
     }
 
     func append(image: CIImage, at time: CMTime, context: CIContext) {
-        guard startIfNeeded(time), videoInput.isReadyForMoreMediaData,
+        guard time > lastVideo, startIfNeeded(time), videoInput.isReadyForMoreMediaData,
               let pool = adaptor.pixelBufferPool else { return }
+        lastVideo = time
         var buffer: CVPixelBuffer?
         CVPixelBufferPoolCreatePixelBuffer(nil, pool, &buffer)
         guard let buffer else { return }
@@ -74,14 +77,16 @@ final class Recorder {
     }
 
     func append(video sample: CMSampleBuffer) {
-        guard startIfNeeded(CMSampleBufferGetPresentationTimeStamp(sample)),
-              videoInput.isReadyForMoreMediaData else { return }
+        let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        guard time > lastVideo, startIfNeeded(time), videoInput.isReadyForMoreMediaData else { return }
+        lastVideo = time
         videoInput.append(sample)
     }
 
     func append(audio sample: CMSampleBuffer) {
-        guard started, let audioInput, audioInput.isReadyForMoreMediaData else { return }
-        // Audio from before the first video frame would make a black lead-in; skip it.
+        let time = CMSampleBufferGetPresentationTimeStamp(sample)
+        guard started, time > lastAudio, let audioInput, audioInput.isReadyForMoreMediaData else { return }
+        lastAudio = time
         audioInput.append(sample)
     }
 

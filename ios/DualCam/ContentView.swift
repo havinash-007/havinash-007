@@ -220,16 +220,44 @@ struct SettingsView: View {
                 })
     }
 
+    private func lensBinding(_ shape: OutputShape) -> Binding<Lens> {
+        Binding(get: { cam.settings.config(shape).lens },
+                set: { lens in
+                    var c = cam.settings.config(shape)
+                    c.lens = lens
+                    cam.settings.setConfig(shape, c)
+                })
+    }
+
+    private func zoomBinding(_ shape: OutputShape) -> Binding<CGFloat> {
+        Binding(get: { cam.settings.config(shape).zoom },
+                set: { z in
+                    var c = cam.settings.config(shape)
+                    c.zoom = z
+                    cam.settings.setConfig(shape, c)
+                })
+    }
+
     var body: some View {
         NavigationStack {
             Form {
                 Section {
                     ForEach(OutputShape.allCases) { shape in
                         Toggle(shape.label, isOn: shapeBinding(shape))
+                        if cam.settings.shapes.contains(shape) {
+                            Picker(selection: lensBinding(shape)) {
+                                ForEach(cam.availableLenses) { Text($0.label).tag($0) }
+                            } label: { Text("Camera").padding(.leading, 16) }
+                            Picker(selection: zoomBinding(shape)) {
+                                ForEach([1.0, 1.5, 2.0, 3.0], id: \.self) { z in
+                                    Text(String(format: "%g×", z)).tag(CGFloat(z))
+                                }
+                            } label: { Text("Zoom").padding(.leading, 16) }
+                        }
                     }
                     Toggle("Each camera as its own file too", isOn: $cam.settings.separateFiles)
                 } header: { Text("Files from every take") } footer: {
-                    Text("Every ticked shape is saved as its own video from the same take. Drag on the preview to reframe, double-tap to re-centre. Holding the phone upright works best.")
+                    Text("Every ticked shape is saved as its own video from the same take, each with its own camera and zoom, for example ultra wide for horizontal and main for vertical. Two back lenses at once needs an iPhone that can run them together (iPhone 11 or newer should). With Front + back on, every file also gets the selfie inset. Drag on the preview to reframe, double-tap to re-centre.")
                 }
 
                 Section("Front + back") {
@@ -271,6 +299,7 @@ struct SettingsView: View {
                 }
 
                 Section("This iPhone") {
+                    Text("Lenses: " + cam.availableLenses.map(\.label).joined(separator: ", "))
                     Text(cam.multiCamSupported ? "Front + back at once: supported" : "Front + back at once: not supported (needs iPhone XS, XR or newer)")
                     if !cam.cameraNote.isEmpty { Text(cam.cameraNote) }
                 }

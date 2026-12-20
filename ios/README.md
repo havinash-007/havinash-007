@@ -7,6 +7,7 @@ and square** versions of every take at once.
 ## Features
 - Front + back together: picture-in-picture (pick the corner and size) or split screen, swap which camera is big
 - Vertical, horizontal and square files from one take, plus each camera as its own file
+- Each file picks its own lens (main, ultra wide, telephoto, selfie) and zoom, e.g. ultra wide for 16:9 and main for 9:16, recorded at the same time on iPhones that can run those lenses together
 - One-camera mode, with switching between front and back mid-recording
 - Pause/resume, 3 s or 10 s countdown, flash, zoom, photo of every shape
 - Drag the preview to reframe, double-tap to re-centre
