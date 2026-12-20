@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="DualCam">
+<meta name="theme-color" content="#000000">
+<title>DualCam</title>
+<style>
+:root{--bg:#000;--ink:#fff;--dim:rgba(255,255,255,.65);--panel:rgba(28,28,30,.92);--line:rgba(255,255,255,.14);--rec:#ff3b30;--acc:#ffd60a}
+*{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font:15px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;overflow:hidden;overscroll-behavior:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;touch-action:manipulation}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+#app{position:fixed;inset:0;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+#top{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;z-index:3}
+.pill{display:flex;background:rgba(255,255,255,.12);border-radius:20px;padding:3px}
+.pill button{padding:7px 14px;border-radius:17px;font-size:14px;font-weight:600;color:var(--dim)}
+.pill button.on{background:var(--ink);color:#000}
+.icon{width:44px;height:44px;border-radius:22px;display:grid;place-items:center;background:rgba(255,255,255,.12)}
+.icon svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.icon.on{background:var(--acc);color:#000}
+#clock{font-variant-numeric:tabular-nums;font-weight:600;padding:6px 10px;border-radius:8px;display:none}
+#clock.rec{display:block;background:var(--rec)}
+#clock.paused{display:block;background:#555}
+#stage{flex:1;position:relative;overflow:hidden;touch-action:none}
+#stage canvas{position:absolute;background:#111;transition:all .2s}
+#stage canvas.primary{left:50%;top:50%;transform:translate(-50%,-50%);max-width:100%;max-height:100%}
+#stage canvas.thumb{border:2px solid rgba(255,255,255,.8);border-radius:8px;z-index:2;cursor:pointer;box-shadow:0 2px 12px rgba(0,0,0,.6)}
+.tag{position:absolute;z-index:2;font-size:11px;font-weight:700;background:rgba(0,0,0,.6);padding:2px 6px;border-radius:5px;pointer-events:none}
+#grid{position:absolute;pointer-events:none;z-index:1;display:none;background-image:linear-gradient(to right,rgba(255,255,255,.35) 1px,transparent 1px),linear-gradient(to bottom,rgba(255,255,255,.35) 1px,transparent 1px);background-size:33.333% 33.333%;background-position:-1px -1px}
+#bottom{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:10px 20px 16px;z-index:3}
+#bottom .l{display:flex;gap:12px;justify-self:start}
+#bottom .r{display:flex;gap:12px;justify-self:end}
+#recbtn{width:78px;height:78px;border-radius:50%;border:4px solid #fff;display:grid;place-items:center;padding:0}
+#recbtn i{width:60px;height:60px;border-radius:50%;background:var(--rec);transition:all .2s}
+#recbtn.rec i{width:30px;height:30px;border-radius:7px}
+#galbtn{position:relative}
+#galbtn b{position:absolute;top:-4px;right:-4px;background:var(--rec);font-size:11px;min-width:18px;height:18px;border-radius:9px;display:none;place-items:center;padding:0 4px}
+#zoomrow{display:none;align-items:center;gap:10px;padding:0 24px 4px;z-index:3}
+#zoomrow input{flex:1}
+#count{position:absolute;inset:0;display:none;place-items:center;font-size:120px;font-weight:800;z-index:5;text-shadow:0 4px 20px rgba(0,0,0,.6);pointer-events:none}
+#toast{position:absolute;left:12px;right:12px;top:calc(env(safe-area-inset-top) + 64px);z-index:6;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:12px 14px;display:none;font-size:14px}
+#toast.show{display:block}
+.sheet{position:fixed;inset:0;z-index:10;display:none;flex-direction:column;justify-content:flex-end;background:rgba(0,0,0,.45)}
+.sheet.show{display:flex}
+.sheet .box{background:var(--panel);border-radius:18px 18px 0 0;max-height:86%;overflow:auto;padding:16px 18px calc(18px + env(safe-area-inset-bottom));-webkit-overflow-scrolling:touch}
+.sheet h2{font-size:18px;margin:0 0 8px;display:flex;justify-content:space-between;align-items:center}
+.sheet h3{font-size:13px;color:var(--dim);font-weight:600;margin:18px 0 6px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;border-bottom:1px solid var(--line)}
+.row label{flex:1}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{padding:8px 12px;border-radius:9px;background:rgba(255,255,255,.1);font-size:14px;min-height:38px}
+.seg button.on{background:var(--ink);color:#000;font-weight:600}
+input[type=checkbox]{width:22px;height:22px;accent-color:#34c759}
+input[type=range]{accent-color:var(--acc)}
+.note{font-size:13px;color:var(--dim);margin:8px 0}
+.done{padding:8px 14px;border-radius:9px;background:rgba(255,255,255,.12);font-size:15px}
+#items{display:grid;gap:14px}
+.item{background:rgba(255,255,255,.06);border-radius:12px;padding:10px}
+.item video,.item img{width:100%;max-height:46vh;object-fit:contain;background:#000;border-radius:8px;display:block}
+.item .meta{font-size:13px;color:var(--dim);margin:6px 0}
+.item .acts{display:flex;gap:8px;flex-wrap:wrap}
+.item .acts a,.item .acts button{padding:9px 14px;border-radius:9px;background:rgba(255,255,255,.12);color:#fff;text-decoration:none;font-size:14px;min-height:40px}
+.item .acts .pri{background:#0a84ff}
+#start{position:fixed;inset:0;z-index:20;background:#000;display:flex;flex-direction:column;justify-content:center;padding:28px;gap:14px}
+#start h1{font-size:34px;line-height:1.05;margin:0}
+#start p{margin:0;color:var(--dim);max-width:34em}
+#start ul{margin:4px 0;padding-left:20px;color:var(--dim)}
+#go{margin-top:12px;align-self:flex-start;background:var(--rec);padding:14px 22px;border-radius:14px;font-weight:700;font-size:17px}
+#err{color:#ff9f0a}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+  <div id="top">
+    <div class="pill" id="modes">
+      <button data-mode="single" class="on">One camera</button>
+      <button data-mode="dual">Front + back</button>
+    </div>
+    <div id="clock">00:00</div>
+    <div style="display:flex;gap:8px">
+      <button class="icon" id="torch" aria-label="Flash" style="display:none"><svg viewBox="0 0 24 24"><path d="M13 2 4 14h7l-1 8 9-12h-7z"/></svg></button>
+      <button class="icon" id="setbtn" aria-label="Settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg></button>
+    </div>
+  </div>
+  <div id="stage"><div id="grid"></div><div id="count"></div></div>
+  <div id="zoomrow"><span>1×</span><input type="range" id="zoom" min="1" max="1" step="0.1" value="1" aria-label="Zoom"><span id="zoomv">1×</span></div>
+  <div id="bottom">
+    <div class="l">
+      <button class="icon" id="galbtn" aria-label="Recordings"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m10 8 6 4-6 4z"/></svg><b id="galn">0</b></button>
+      <button class="icon" id="pausebtn" aria-label="Pause" style="display:none"><svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg></button>
+    </div>
+    <button id="recbtn" aria-label="Record"><i></i></button>
+    <div class="r">
+      <button class="icon" id="snap" aria-label="Photo"><svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg></button>
+      <button class="icon" id="flip" aria-label="Switch camera"><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 0 1 14-5.3M20 12a8 8 0 0 1-14 5.3"/><path d="M18 3v4h-4M6 21v-4h4"/></svg></button>
+    </div>
+  </div>
+  <div id="toast"></div>
+</div>
+
+<div class="sheet" id="settings"><div class="box">
+  <h2>Settings <button class="done" data-close>Done</button></h2>
+  <h3>Files to record</h3>
+  <div class="row"><label for="o_v">Vertical 9:16 (Reels, Shorts, Stories)</label><input type="checkbox" id="o_v"></div>
+  <div class="row"><label for="o_h">Horizontal 16:9 (YouTube)</label><input type="checkbox" id="o_h"></div>
+  <div class="row"><label for="o_s">Square 1:1</label><input type="checkbox" id="o_s"></div>
+  <div class="row"><label for="o_o" id="o_ol">Original, uncropped</label><input type="checkbox" id="o_o"></div>
+  <p class="note">Every ticked shape is saved as its own video, all from the same take. Drag on the big preview to reframe that shape, double-tap to re-centre.</p>
+  <h3>Front + back layout</h3>
+  <div class="seg" id="layout"><button data-v="pip">Picture-in-picture</button><button data-v="split">Split screen</button></div>
+  <h3>Small window corner</h3>
+  <div class="seg" id="corner"><button data-v="tl">Top left</button><button data-v="tr">Top right</button><button data-v="bl">Bottom left</button><button data-v="br">Bottom right</button></div>
+  <h3>Small window size</h3>
+  <div class="seg" id="isize"><button data-v="0.26">Small</button><button data-v="0.34">Medium</button><button data-v="0.44">Large</button></div>
+  <h3>Quality</h3>
+  <div class="seg" id="res"><button data-v="480">480p</button><button data-v="720">720p</button><button data-v="1080">1080p</button></div>
+  <h3>Frame rate</h3>
+  <div class="seg" id="fps"><button data-v="24">24</button><button data-v="30">30</button><button data-v="60">60</button></div>
+  <h3>Countdown</h3>
+  <div class="seg" id="timer"><button data-v="0">Off</button><button data-v="3">3 s</button><button data-v="10">10 s</button></div>
+  <h3>Other</h3>
+  <div class="row"><label for="mic">Record sound</label><input type="checkbox" id="mic"></div>
+  <div class="row"><label for="mirror">Mirror the selfie camera</label><input type="checkbox" id="mirror"></div>
+  <div class="row"><label for="gridt">Grid lines</label><input type="checkbox" id="gridt"></div>
+  <h3>This device</h3>
+  <p class="note" id="devinfo">Checking…</p>
+</div></div>
+
+<div class="sheet" id="gallery"><div class="box">
+  <h2>Recordings <button class="done" data-close>Done</button></h2>
+  <p class="note">Recordings stay on this page until you close it. On iPhone, tap Share, then Save Video to put it in Photos.</p>
+  <div class="acts" style="display:flex;gap:8px;margin-bottom:12px"><button class="done" id="shareall">Share all</button><button class="done" id="clearall">Delete all</button></div>
+  <div id="items"></div>
+</div></div>
+
+<div id="start">
+  <h1>DualCam</h1>
+  <p>Record vertical and horizontal at the same time from one camera, or front and back cameras together.</p>
+  <ul>
+    <li>Vertical, horizontal and square files from one take</li>
+    <li>Front + back with picture-in-picture or split screen</li>
+    <li>Switch cameras mid-recording without stopping</li>
+    <li>Pause, countdown, flash, zoom, photos, sound</li>
+  </ul>
+  <p id="err"></p>
+  <button id="go">Start camera</button>
+</div>
+
+<div style="position:fixed;left:0;top:0;width:2px;height:2px;overflow:hidden;opacity:.01;pointer-events:none" id="vids"></div>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const defaults = {mode:'single',facing:'environment',res:720,fps:30,o:{v:true,h:true,s:false,o:false},layout:'pip',corner:'tr',isize:0.34,timer:0,mic:true,mirror:true,grid:false,swap:false};
+let S;
+try { S = Object.assign({}, defaults, JSON.parse(localStorage.getItem('dualcam') || '{}')); S.o = Object.assign({}, defaults.o, S.o); } catch (e) { S = structuredClone(defaults); }
+const save = () => { try { localStorage.setItem('dualcam', JSON.stringify(S)); } catch (e) {} };
+
+let sources = [];        // {video, stream, track, facing}
+let mic = null;          // audio MediaStream
+let outputs = [];        // {key, name, canvas, ctx, fx, fy, tag}
+let primary = 0;
+let dualOK = null;       // null = untested, true/false after test
+let recs = [], recState = 'idle', recStart = 0, pausedTotal = 0, pauseAt = 0, clockTimer = 0, wake = null;
+let items = [];
+let busy = false;
+
+const toastEl = $('toast'); let toastT = 0;
+function toast(msg, ms = 4000) { toastEl.textContent = msg; toastEl.classList.add('show'); clearTimeout(toastT); if (ms) toastT = setTimeout(() => toastEl.classList.remove('show'), ms); }
+toastEl.onclick = () => toastEl.classList.remove('show');
+
+/* ---------- cameras ---------- */
+function dims() { const L = S.res == 1080 ? 1920 : S.res == 720 ? 1280 : 854; return {L, Sh: Math.round(L * 9 / 16)}; }
+
+async function getCam(video) {
+  return navigator.mediaDevices.getUserMedia({audio: false, video: Object.assign({width: {ideal: dims().L}, height: {ideal: dims().Sh}, frameRate: {ideal: S.fps}}, video)});
+}
+function facingOf(track, asked) { const f = track.getSettings ? track.getSettings().facingMode : ''; return f === 'user' || f === 'environment' ? f : asked; }
+
+async function openCam(facing, excludeId) {
+  let stream = null;
+  try {
+    stream = await getCam({facingMode: excludeId ? {exact: facing} : {ideal: facing}});
+    if (excludeId && stream.getVideoTracks()[0].getSettings().deviceId === excludeId) { stream.getTracks().forEach(t => t.stop()); stream = null; }
+  } catch (e) { if (!excludeId) throw e; }
+  if (!stream && excludeId) {
+    const devs = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput' && d.deviceId && d.deviceId !== excludeId);
+    if (!devs.length) throw new Error('Only one camera was found.');
+    stream = await getCam({deviceId: {exact: devs[0].deviceId}});
+  }
+  const track = stream.getVideoTracks()[0];
+  return {stream, track, facing: facingOf(track, facing), id: track.getSettings().deviceId};
+}
+
+function attach(src) {
+  const v = src.video || document.createElement('video');
+  v.muted = true; v.playsInline = true; v.autoplay = true; v.setAttribute('playsinline', ''); v.setAttribute('muted', '');
+  if (!v.parentNode) $('vids').appendChild(v);
+  v.srcObject = src.stream; src.video = v;
+  return new Promise(res => {
+    const ok = () => { v.play().catch(() => {}); res(src); };
+    if (v.readyState >= 1) ok(); else v.onloadedmetadata = ok;
+    setTimeout(ok, 3000);
+  });
+}
+
+function stopSource(s) { if (s && s.stream) s.stream.getTracks().forEach(t => t.stop()); }
+function stopAll() { sources.forEach(stopSource); sources.forEach(s => s.video && s.video.remove()); sources = []; }
+
+async function alive(src) {
+  if (src.track.readyState !== 'live' || src.track.muted) return false;
+  const t0 = src.video.currentTime; await sleep(700);
+  return src.track.readyState === 'live' && !src.track.muted && src.video.currentTime > t0;
+}
+
+async function startCameras() {
+  busy = true;
+  stopAll();
+  try {
+    if (S.mode === 'dual') {
+      const a = await attach(await openCam('environment'));
+      sources = [a];
+      let b = null;
+      try { b = await attach(await openCam('user', a.id)); } catch (e) { b = null; }
+      if (b) {
+        await sleep(400);
+        const both = await alive(a) && await alive(b);
+        if (both) { sources = [a, b]; dualOK = true; }
+        else {
+          stopSource(b); b.video.remove(); stopSource(a);
+          const re = await openCam('environment'); Object.assign(a, re); await attach(a);
+          sources = [a]; dualOK = false;
+        }
+      } else dualOK = false;
+      if (!dualOK) toast('This browser lets only one camera run at a time, so both cameras can\'t record together here. Tap the switch button while recording to cut between front and back in the same video.', 9000);
+    } else {
+      sources = [await attach(await openCam(S.facing))];
+    }
+  } catch (e) {
+    busy = false;
+    throw e;
+  }
+  busy = false;
+  setupTrackUI();
+  buildOutputs();
+  info();
+}
+
+async function flip() {
+  if (busy) return;
+  if (S.mode === 'dual' && sources.length === 2) { S.swap = !S.swap; save(); return; }
+  busy = true;
+  const cur = sources[0]; const next = cur.facing === 'user' ? 'environment' : 'user';
+  try {
+    stopSource(cur);                    // iPhone needs the old camera released first
+    const n = await openCam(next);
+    Object.assign(cur, n); await attach(cur);
+    S.facing = cur.facing; save();
+  } catch (e) {
+    toast('Couldn\'t switch camera: ' + e.message);
+    try { Object.assign(cur, await openCam(cur.facing)); await attach(cur); } catch (e2) {}
+  }
+  busy = false;
+  setupTrackUI();
+}
+
+/* torch + zoom on the back (or only) camera */
+function mainTrack() { const b = sources.find(s => s.facing === 'environment') || sources[0]; return b && b.track; }
+let torchOn = false;
+function setupTrackUI() {
+  const t = mainTrack(); const c = t && t.getCapabilities ? t.getCapabilities() : {};
+  torchOn = false; $('torch').classList.remove('on');
+  $('torch').style.display = c.torch ? '' : 'none';
+  if (c.zoom && c.zoom.max > c.zoom.min) {
+    const z = $('zoom'); z.min = c.zoom.min; z.max = Math.min(c.zoom.max, 10); z.step = c.zoom.step || 0.1;
+    z.value = (t.getSettings().zoom || c.zoom.min); $('zoomv').textContent = (+z.value).toFixed(1) + '×';
+    $('zoomrow').style.display = 'flex';
+  } else $('zoomrow').style.display = 'none';
+}
+$('torch').onclick = async () => {
+  const t = mainTrack(); if (!t) return;
+  try { await t.applyConstraints({advanced: [{torch: !torchOn}]}); torchOn = !torchOn; $('torch').classList.toggle('on', torchOn); }
+  catch (e) { toast('Flash isn\'t available on this camera.'); }
+};
+$('zoom').oninput = e => { const t = mainTrack(); $('zoomv').textContent = (+e.target.value).toFixed(1) + '×'; t && t.applyConstraints({advanced: [{zoom: +e.target.value}]}).catch(() => {}); };
+
+/* ---------- outputs (one canvas per file) ---------- */
+const SHAPES = {v: ['Vertical 9:16', 'vertical'], h: ['Horizontal 16:9', 'horizontal'], s: ['Square 1:1', 'square'], o: ['Original', 'original']};
+
+function buildOutputs() {
+  if (recState !== 'idle') return;
+  outputs.forEach(o => { o.canvas.remove(); o.tag.remove(); });
+  outputs = [];
+  const {L, Sh} = dims();
+  const dualNow = S.mode === 'dual' && sources.length === 2;
+  let keys = ['v', 'h', 's', 'o'].filter(k => S.o[k]);
+  if (dualNow) keys = keys.filter(k => k !== 'o');   // in dual, "original" = each camera as its own file
+  if (!keys.length) keys = dualNow ? ['v'] : ['v'];
+  for (const k of keys) {
+    let w, h;
+    if (k === 'v') { w = Sh; h = L; }
+    else if (k === 'h') { w = L; h = Sh; }
+    else if (k === 's') { w = h = Sh; }
+    else { const v = sources[0].video; const vw = v.videoWidth || 16, vh = v.videoHeight || 9; const sc = L / Math.max(vw, vh); w = Math.round(vw * sc / 2) * 2; h = Math.round(vh * sc / 2) * 2; }
+    const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+    const tag = document.createElement('div'); tag.className = 'tag'; tag.textContent = SHAPES[k][0];
+    $('stage').appendChild(canvas); $('stage').appendChild(tag);
+    const o = {key: k, name: SHAPES[k][1], canvas, ctx: canvas.getContext('2d'), fx: 0, fy: 0, tag};
+    canvas.onclick = () => { const i = outputs.indexOf(o); if (i !== primary) { primary = i; layoutStage(); } };
+    outputs.push(o);
+  }
+  if (primary >= outputs.length) primary = 0;
+  $('o_ol').textContent = S.mode === 'dual' ? 'Each camera as its own file too' : 'Original, uncropped';
+  layoutStage();
+}
+
+function layoutStage() {
+  const st = $('stage').getBoundingClientRect();
+  const thumbs = outputs.filter((_, i) => i !== primary);
+  let ty = 10;
+  outputs.forEach((o, i) => {
+    const c = o.canvas, ar = c.width / c.height;
+    if (i === primary) {
+      c.className = 'primary';
+      let w = st.width, h = w / ar; if (h > st.height) { h = st.height; w = h * ar; }
+      c.style.width = w + 'px'; c.style.height = h + 'px'; c.style.left = ''; c.style.top = '';
+      o.tag.style.left = (st.width - w) / 2 + 8 + 'px'; o.tag.style.top = (st.height - h) / 2 + 8 + 'px'; o.tag.style.display = thumbs.length ? '' : 'none';
+      const g = $('grid'); g.style.left = (st.width - w) / 2 + 'px'; g.style.top = (st.height - h) / 2 + 'px'; g.style.width = w + 'px'; g.style.height = h + 'px';
+    } else {
+      c.className = 'thumb';
+      const tw = ar >= 1 ? 120 : 68, th = tw / ar;
+      c.style.width = tw + 'px'; c.style.height = th + 'px'; c.style.left = 'auto'; c.style.right = '10px'; c.style.top = ty + 'px';
+      c.style.transform = 'none';
+      o.tag.style.display = '';
+      o.tag.style.left = (st.width - 10 - tw + 4) + 'px'; o.tag.style.top = (ty + th - 20) + 'px';
+      ty += th + 10;
+    }
+    if (i === primary) c.style.transform = '';
+  });
+  $('grid').style.display = S.grid ? 'block' : 'none';
+}
+addEventListener('resize', () => setTimeout(layoutStage, 100));
+
+/* drag to reframe the primary shape */
+{
+  let drag = null, lastTap = 0;
+  const st = $('stage');
+  st.addEventListener('pointerdown', e => {
+    const o = outputs[primary]; if (!o || e.target !== o.canvas) return;
+    const now = Date.now();
+    if (now - lastTap < 300) { o.fx = 0; o.fy = 0; lastTap = 0; return; }
+    lastTap = now;
+    drag = {x: e.clientX, y: e.clientY, fx: o.fx, fy: o.fy, o};
+    st.setPointerCapture(e.pointerId);
+  });
+  st.addEventListener('pointermove', e => {
+    if (!drag) return;
+    const r = drag.o.canvas.getBoundingClientRect();
+    drag.o.fx = Math.max(-1, Math.min(1, drag.fx - (e.clientX - drag.x) / r.width * 2));
+    drag.o.fy = Math.max(-1, Math.min(1, drag.fy - (e.clientY - drag.y) / r.height * 2));
+  });
+  const end = () => { drag = null; };
+  st.addEventListener('pointerup', end); st.addEventListener('pointercancel', end);
+}
+
+/* ---------- drawing ---------- */
+function drawCover(ctx, src, dx, dy, dw, dh, fx, fy) {
+  const v = src.video, vw = v.videoWidth, vh = v.videoHeight;
+  if (!vw || !vh) return;
+  const s = Math.max(dw / vw, dh / vh), sw = dw / s, sh = dh / s;
+  const mir = S.mirror && src.facing === 'user';
+  let sx = (vw - sw) * (0.5 + 0.5 * (mir ? -fx : fx)), sy = (vh - sh) * (0.5 + 0.5 * fy);
+  ctx.save();
+  if (mir) { ctx.translate(dx + dw, dy); ctx.scale(-1, 1); ctx.drawImage(v, sx, sy, sw, sh, 0, 0, dw, dh); }
+  else ctx.drawImage(v, sx, sy, sw, sh, dx, dy, dw, dh);
+  ctx.restore();
+}
+function rr(ctx, x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+
+function drawOutput(o) {
+  const {ctx, canvas: {width: W, height: H}} = o;
+  if (!sources.length) return;
+  const [a, b] = S.swap && sources.length === 2 ? [sources[1], sources[0]] : sources;
+  if (!b) { drawCover(ctx, a, 0, 0, W, H, o.fx, o.fy); return; }
+  if (S.layout === 'split') {
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+    const g = Math.round(Math.min(W, H) * 0.006);
+    if (H > W) { const h2 = (H - g) / 2; drawCover(ctx, a, 0, 0, W, h2, o.fx, o.fy); drawCover(ctx, b, 0, h2 + g, W, h2, o.fx, o.fy); }
+    else { const w2 = (W - g) / 2; drawCover(ctx, a, 0, 0, w2, H, o.fx, o.fy); drawCover(ctx, b, w2 + g, 0, w2, H, o.fx, o.fy); }
+    return;
+  }
+  drawCover(ctx, a, 0, 0, W, H, o.fx, o.fy);
+  const m = Math.round(Math.min(W, H) * 0.04);
+  const iw = Math.round(Math.min(W, H) * S.isize * (H > W ? 1 : 1.2)), ih = Math.round(iw * (H > W ? 4 / 3 : 3 / 4));
+  const x = S.corner[1] === 'l' ? m : W - iw - m, y = S.corner[0] === 't' ? m : H - ih - m;
+  const r = Math.round(iw * 0.08);
+  ctx.save(); rr(ctx, x, y, iw, ih, r); ctx.clip(); drawCover(ctx, b, x, y, iw, ih, 0, 0); ctx.restore();
+  ctx.save(); rr(ctx, x, y, iw, ih, r); ctx.lineWidth = Math.max(2, Math.round(W / 300)); ctx.strokeStyle = 'rgba(255,255,255,.9)'; ctx.stroke(); ctx.restore();
+}
+
+let lastDraw = 0;
+function loop(t) {
+  if (t - lastDraw >= 1000 / S.fps - 2) { lastDraw = t; for (const o of outputs) drawOutput(o); }
+  requestAnimationFrame(loop);
+}
+
+/* ---------- recording ---------- */
+function pickMime() {
+  if (!window.MediaRecorder) return null;
+  const list = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm'];
+  return list.find(m => { try { return MediaRecorder.isTypeSupported(m); } catch (e) { return false; } }) || '';
+}
+const ext = m => (m || '').includes('mp4') ? 'mp4' : 'webm';
+
+function makeRec(stream, name) {
+  const mime = pickMime();
+  const bps = S.res == 1080 ? 8e6 : S.res == 720 ? 5e6 : 2.5e6;
+  let mr;
+  try { mr = new MediaRecorder(stream, Object.assign(mime ? {mimeType: mime} : {}, {videoBitsPerSecond: bps, audioBitsPerSecond: 128000})); }
+  catch (e) { mr = new MediaRecorder(stream); }
+  const chunks = [];
+  mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+  const done = new Promise(res => { mr.onstop = () => { const type = mr.mimeType || mime || 'video/webm'; res({name, blob: new Blob(chunks, {type}), type}); }; });
+  return {mr, done, stream};
+}
+
+function withAudio(videoTracks) {
+  const s = new MediaStream(videoTracks);
+  if (mic && S.mic) mic.getAudioTracks().forEach(t => s.addTrack(t.clone()));
+  return s;
+}
+
+async function ensureMic() {
+  if (!S.mic) return;
+  if (mic && mic.getAudioTracks().some(t => t.readyState === 'live')) return;
+  try { mic = await navigator.mediaDevices.getUserMedia({audio: {echoCancellation: true, noiseSuppression: true}}); }
+  catch (e) { mic = null; toast('No microphone access, so these videos will be silent.'); }
+}
+
+async function countdown() {
+  const n = +S.timer; if (!n) return true;
+  const el = $('count'); el.style.display = 'grid';
+  for (let i = n; i > 0; i--) { el.textContent = i; await sleep(1000); if (recState !== 'counting') { el.style.display = 'none'; return false; } }
+  el.style.display = 'none'; return true;
+}
+
+async function startRec() {
+  if (!window.MediaRecorder) { toast('This browser can\'t record video. Please update it.'); return; }
+  if (!sources.length || busy) return;
+  recState = 'counting'; $('recbtn').classList.add('rec');
+  await ensureMic();
+  if (!await countdown()) return;
+  recs = [];
+  for (const o of outputs) {
+    const cs = o.canvas.captureStream(S.fps);
+    recs.push(makeRec(withAudio(cs.getVideoTracks()), o.name));
+  }
+  if (S.mode === 'dual' && sources.length === 2 && S.o.o) {
+    for (const s of sources) recs.push(makeRec(withAudio([s.track]), s.facing === 'user' ? 'front-camera' : 'back-camera'));
+  }
+  try { recs.forEach(r => r.mr.start(1000)); }
+  catch (e) { toast('Recording couldn\'t start: ' + e.message); recs.forEach(r => { try { r.mr.stop(); } catch (x) {} }); recState = 'idle'; $('recbtn').classList.remove('rec'); return; }
+  recState = 'rec'; recStart = Date.now(); pausedTotal = 0;
+  $('pausebtn').style.display = ''; $('galbtn').style.display = 'none';
+  $('modes').style.visibility = 'hidden';
+  tick(); clockTimer = setInterval(tick, 250);
+  try { wake = navigator.wakeLock ? await navigator.wakeLock.request('screen') : null; } catch (e) { wake = null; }
+}
+
+async function stopRec() {
+  if (recState === 'counting') { recState = 'idle'; $('recbtn').classList.remove('rec'); return; }
+  if (recState !== 'rec' && recState !== 'paused') return;
+  recState = 'stopping';
+  clearInterval(clockTimer);
+  recs.forEach(r => { try { r.mr.stop(); } catch (e) {} });
+  const results = await Promise.all(recs.map(r => r.done));
+  const camTracks = new Set(sources.map(s => s.track));
+  recs.forEach(r => r.stream.getTracks().forEach(t => { if (!camTracks.has(t)) t.stop(); }));
+  recs = [];
+  const stamp = new Date(); const pad = n => String(n).padStart(2, '0');
+  const base = `dualcam-${stamp.getFullYear()}${pad(stamp.getMonth() + 1)}${pad(stamp.getDate())}-${pad(stamp.getHours())}${pad(stamp.getMinutes())}${pad(stamp.getSeconds())}`;
+  for (const r of results) if (r.blob.size) addItem(`${base}-${r.name}.${ext(r.type)}`, r.blob, 'video');
+  recState = 'idle';
+  $('recbtn').classList.remove('rec'); $('clock').className = ''; $('pausebtn').style.display = 'none'; $('galbtn').style.display = '';
+  $('modes').style.visibility = '';
+  if (wake) { wake.release().catch(() => {}); wake = null; }
+  toast(results.length > 1 ? `Saved ${results.length} videos from this take. Tap the play button to see them.` : 'Saved. Tap the play button to see it.');
+  buildOutputs();
+}
+
+function pauseRec() {
+  if (recState === 'rec') { recs.forEach(r => { try { r.mr.pause(); } catch (e) {} }); recState = 'paused'; pauseAt = Date.now(); }
+  else if (recState === 'paused') { recs.forEach(r => { try { r.mr.resume(); } catch (e) {} }); recState = 'rec'; pausedTotal += Date.now() - pauseAt; }
+  tick();
+}
+function tick() {
+  const el = $('clock');
+  const ms = (recState === 'paused' ? pauseAt : Date.now()) - recStart - pausedTotal;
+  const s = Math.max(0, Math.floor(ms / 1000));
+  el.textContent = (recState === 'paused' ? 'Paused ' : '') + String(Math.floor(s / 60)).padStart(2, '0') + ':' + String(s % 60).padStart(2, '0');
+  el.className = recState === 'paused' ? 'paused' : 'rec';
+  $('pausebtn').innerHTML = recState === 'paused'
+    ? '<svg viewBox="0 0 24 24"><path d="m8 5 11 7-11 7z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M9 5v14M15 5v14"/></svg>';
+  $('pausebtn').setAttribute('aria-label', recState === 'paused' ? 'Resume' : 'Pause');
+}
+document.addEventListener('visibilitychange', () => { if (document.hidden && recState === 'rec') { pauseRec(); toast('Recording paused while the app was in the background. Tap resume to carry on.', 0); } });
+
+/* photos */
+async function snap() {
+  if (!outputs.length) return;
+  const stamp = Date.now();
+  for (const o of outputs) {
+    const blob = await new Promise(r => o.canvas.toBlob(r, 'image/jpeg', 0.92));
+    if (blob) addItem(`dualcam-photo-${stamp}-${o.name}.jpg`, blob, 'image');
+  }
+  const st = $('stage'); st.style.opacity = '.3'; setTimeout(() => st.style.opacity = '', 120);
+}
+
+/* ---------- gallery ---------- */
+function addItem(name, blob, kind) {
+  items.unshift({name, blob, kind, url: URL.createObjectURL(blob)});
+  $('galn').textContent = items.length; $('galn').style.display = 'grid';
+  renderItems();
+}
+function fmtSize(b) { return b > 1e6 ? (b / 1e6).toFixed(1) + ' MB' : Math.round(b / 1e3) + ' KB'; }
+function renderItems() {
+  const box = $('items'); box.textContent = '';
+  if (!items.length) { const p = document.createElement('p'); p.className = 'note'; p.textContent = 'Nothing recorded yet.'; box.appendChild(p); }
+  items.forEach((it, i) => {
+    const d = document.createElement('div'); d.className = 'item';
+    const media = document.createElement(it.kind === 'video' ? 'video' : 'img');
+    media.src = it.url; if (it.kind === 'video') { media.controls = true; media.playsInline = true; media.preload = 'metadata'; }
+    const meta = document.createElement('div'); meta.className = 'meta'; meta.textContent = it.name + ' · ' + fmtSize(it.blob.size);
+    const acts = document.createElement('div'); acts.className = 'acts';
+    const sh = document.createElement('button'); sh.className = 'pri'; sh.textContent = 'Share / Save'; sh.onclick = () => share([it]);
+    const dl = document.createElement('a'); dl.href = it.url; dl.download = it.name; dl.textContent = 'Download';
+    const del = document.createElement('button'); del.textContent = 'Delete'; del.onclick = () => { URL.revokeObjectURL(it.url); items.splice(i, 1); updCount(); renderItems(); };
+    acts.append(sh, dl, del); d.append(media, meta, acts); box.appendChild(d);
+  });
+}
+function updCount() { $('galn').textContent = items.length; $('galn').style.display = items.length ? 'grid' : 'none'; }
+async function share(list) {
+  const files = list.map(it => new File([it.blob], it.name, {type: it.blob.type}));
+  if (navigator.canShare && navigator.canShare({files})) {
+    try { await navigator.share({files}); } catch (e) { if (e.name !== 'AbortError') toast('Sharing failed: ' + e.message); }
+  } else {
+    list.forEach(it => { const a = document.createElement('a'); a.href = it.url; a.download = it.name; document.body.appendChild(a); a.click(); a.remove(); });
+  }
+}
+$('shareall').onclick = () => items.length && share(items);
+$('clearall').onclick = () => { items.forEach(it => URL.revokeObjectURL(it.url)); items = []; updCount(); renderItems(); };
+addEventListener('beforeunload', e => { if (items.length || recState !== 'idle') { e.preventDefault(); e.returnValue = ''; } });
+
+/* ---------- settings UI ---------- */
+function seg(id, key, num) {
+  const el = $(id);
+  const paint = () => el.querySelectorAll('button').forEach(b => b.classList.toggle('on', String(S[key]) === b.dataset.v));
+  el.onclick = e => { const b = e.target.closest('button'); if (!b) return; S[key] = num ? +b.dataset.v : b.dataset.v; save(); paint(); onSetting(key); };
+  paint();
+}
+function onSetting(key) {
+  if (key === 'res' || key === 'fps') { if (recState === 'idle' && sources.length) restart(); }
+  else if (key === 'grid') layoutStage();
+}
+seg('layout', 'layout'); seg('corner', 'corner'); seg('isize', 'isize', true); seg('res', 'res', true); seg('fps', 'fps', true); seg('timer', 'timer', true);
+for (const k of ['v', 'h', 's', 'o']) { const c = $('o_' + k); c.checked = S.o[k]; c.onchange = () => { S.o[k] = c.checked; save(); buildOutputs(); }; }
+for (const [id, key] of [['mic', 'mic'], ['mirror', 'mirror'], ['gridt', 'grid']]) { const c = $(id); c.checked = S[key]; c.onchange = () => { S[key] = c.checked; save(); onSetting(key); if (key === 'mic' && !c.checked && mic) { mic.getTracks().forEach(t => t.stop()); mic = null; } }; }
+
+function info() {
+  const m = pickMime();
+  const lines = [];
+  lines.push('Video format: ' + (m ? (m.includes('mp4') ? 'MP4 (H.264)' : 'WebM') : 'not supported'));
+  lines.push('Front + back at once: ' + (dualOK === true ? 'works on this device' : dualOK === false ? 'not allowed by this browser (switch mid-recording instead)' : 'tap "Front + back" to test'));
+  const t = mainTrack(); const st = t && t.getSettings ? t.getSettings() : {};
+  if (st.width) lines.push('Camera gives ' + st.width + '×' + st.height + (st.frameRate ? ' at ' + Math.round(st.frameRate) + ' fps' : ''));
+  $('devinfo').textContent = lines.join('. ') + '.';
+}
+
+const openSheet = id => { $(id).classList.add('show'); if (id === 'settings') info(); };
+document.querySelectorAll('.sheet').forEach(s => s.addEventListener('click', e => { if (e.target === s || e.target.hasAttribute('data-close')) s.classList.remove('show'); }));
+$('setbtn').onclick = () => openSheet('settings');
+$('galbtn').onclick = () => { renderItems(); openSheet('gallery'); };
+
+$('modes').onclick = async e => {
+  const b = e.target.closest('button'); if (!b || recState !== 'idle' || busy || b.dataset.mode === S.mode) return;
+  S.mode = b.dataset.mode; save(); paintModes();
+  await restart();
+};
+function paintModes() { $('modes').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.mode === S.mode)); }
+async function restart() {
+  try { await startCameras(); }
+  catch (e) { toast(camError(e), 8000); }
+}
+
+$('recbtn').onclick = () => recState === 'idle' ? startRec() : stopRec();
+$('pausebtn').onclick = pauseRec;
+$('flip').onclick = flip;
+$('snap').onclick = snap;
+
+function camError(e) {
+  if (e && e.name === 'NotAllowedError') return 'Camera permission was refused. Allow camera access for this site in your browser settings, then reload.';
+  if (e && e.name === 'NotFoundError') return 'No camera was found on this device.';
+  if (e && e.name === 'NotReadableError') return 'The camera is busy in another app. Close it and try again.';
+  return 'Camera error: ' + (e && e.message || e);
+}
+
+$('go').onclick = async () => {
+  if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    $('err').textContent = 'The camera only works when this page is opened over https (or from localhost). Open the https link instead.'; return;
+  }
+  $('go').disabled = true; $('go').textContent = 'Starting…';
+  try {
+    await ensureMic();
+    await startCameras();
+    $('start').style.display = 'none';
+    requestAnimationFrame(loop);
+  } catch (e) {
+    $('err').textContent = camError(e); $('go').disabled = false; $('go').textContent = 'Try again';
+  }
+};
+paintModes();
+updCount();
+}
+</script>
+</body>
+</html>

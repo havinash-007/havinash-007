@@ -1,0 +1,27 @@
+# Builds an unsigned DualCam.ipa on a GitHub Mac runner, for people without a Mac.
+# Sign and install it with your own Apple ID using a sideloading tool.
+name: Check build (unsigned IPA)
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate Xcode project
+        run: brew install xcodegen && xcodegen generate
+      - name: Build
+        run: |
+          xcodebuild -project DualCam.xcodeproj -scheme DualCam -configuration Release \
+            -sdk iphoneos -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build
+      - name: Package IPA
+        run: |
+          mkdir Payload
+          cp -R build/Build/Products/Release-iphoneos/DualCam.app Payload/
+          zip -qr DualCam.ipa Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: DualCam-unsigned-ipa
+          path: DualCam.ipa

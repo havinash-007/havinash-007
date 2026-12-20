@@ -1,0 +1,36 @@
+name: DualCam
+options:
+  bundleIdPrefix: com.havinash
+  deploymentTarget:
+    iOS: "16.0"
+targets:
+  DualCam:
+    type: application
+    platform: iOS
+    sources:
+      - DualCam
+    scheme: {}
+    info:
+      path: DualCam/Info.plist
+      properties:
+        CFBundleDisplayName: DualCam
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        ITSAppUsesNonExemptEncryption: false
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIStatusBarStyle: UIStatusBarStyleLightContent
+        NSCameraUsageDescription: DualCam records from your cameras.
+        NSMicrophoneUsageDescription: DualCam records sound with your videos.
+        NSPhotoLibraryAddUsageDescription: DualCam saves your videos and photos to Photos.
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.havinash.dualcam
+        TARGETED_DEVICE_FAMILY: "1"
+        SWIFT_VERSION: "5.0"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_PREVIEWS: NO
+        MARKETING_VERSION: "1.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
